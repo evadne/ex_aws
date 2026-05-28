@@ -42,15 +42,16 @@ defimpl ExAws.Operation, for: ExAws.Operation.JSON do
   def perform(operation, config) do
     operation = handle_callbacks(operation, config)
     url = ExAws.Request.Url.build(operation, config)
+    body = encode_body(operation.data, config)
 
     headers = [
-      {"x-amz-content-sha256", ""} | operation.headers
+      {"x-amz-content-sha256", ExAws.Auth.Utils.hash_sha256(body)} | operation.headers
     ]
 
     ExAws.Request.request(
       operation.http_method,
       url,
-      operation.data,
+      body,
       headers,
       config,
       operation.service
@@ -59,6 +60,16 @@ defimpl ExAws.Operation, for: ExAws.Operation.JSON do
     |> ExAws.Request.default_aws_error()
     |> parse(config)
   end
+
+  # Mirrors the body computation in `ExAws.Request.request/6` so the wire
+  # body and the `x-amz-content-sha256` header hash refer to the same bytes.
+  # The wire body is unchanged from the prior implementation; only the
+  # header value goes from `""` (invalid against AWS's documented SigV4
+  # contract; tolerated by lax JSON services but rejected by strict ones
+  # such as S3 and AWS Bedrock Mantle) to the actual `hex(sha256(body))`.
+  defp encode_body([], _config), do: "{}"
+  defp encode_body(data, _config) when is_binary(data), do: data
+  defp encode_body(data, config), do: config[:json_codec].encode!(data)
 
   def stream!(%ExAws.Operation.JSON{stream_builder: nil}, _) do
     raise ArgumentError, """
